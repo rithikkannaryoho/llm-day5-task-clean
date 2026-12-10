@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Support Chat</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:system-ui,sans-serif;margin:0;background:#f3f4f6;color:#111}
+.app{max-width:760px;margin:0 auto;height:100vh;display:flex;flex-direction:column;padding:12px}
+h1{font-size:18px;margin:0 0 8px}
+.toolbar{display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
+button,select{padding:8px 12px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;cursor:pointer;font-size:14px}
+button.primary{background:#2563eb;color:#fff;border-color:#2563eb}
+button:disabled{opacity:.5;cursor:not-allowed}
+#error{display:none;background:#fef2f2;color:#991b1b;border:1px solid #fecaca;border-radius:8px;padding:8px 12px;margin-bottom:8px;font-size:14px}
+#messages{flex:1;overflow-y:auto;background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:10px}
+.msg{max-width:85%;padding:10px 12px;border-radius:12px;white-space:pre-wrap;line-height:1.4}
+.user{align-self:flex-end;background:#2563eb;color:#fff}
+.bot{align-self:flex-start;background:#f1f5f9}
+.note{align-self:center;background:#ecfdf5;color:#065f46;font-size:13px}
+.sources{margin-top:8px;font-size:12px;color:#475569;border-top:1px solid #cbd5e1;padding-top:6px}
+.sources div{margin-top:4px}
+.dots span{display:inline-block;animation:b 1s infinite}
+.dots span:nth-child(2){animation-delay:.2s}
+.dots span:nth-child(3){animation-delay:.4s}
+@keyframes b{50%{opacity:.2}}
+#draftBox{display:none;margin-top:8px}
+#draftBox textarea{width:100%;height:200px;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font-family:inherit;font-size:14px;margin-bottom:6px}
+.row{display:flex;gap:8px;margin-top:8px}
+#input{flex:1;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px}
+</style>
+</head>
+<body>
+<div class="app">
+  <h1>Support Chat</h1>
+  <div class="toolbar">
+    <button id="uploadBtn">Upload document</button>
+    <input type="file" id="file" accept=".txt,.md,.pdf" hidden>
+    <select id="tone">
+      <option value="formal">Formal</option>
+      <option value="friendly">Friendly</option>
+    </select>
+    <button id="draftBtn">Draft email</button>
+  </div>
+  <div id="error"></div>
+  <div id="messages"></div>
+  <div id="draftBox">
+    <textarea id="draft"></textarea>
+    <button id="copyBtn">Copy</button>
+  </div>
+  <div class="row">
+    <input id="input" placeholder="Type your message..." autocomplete="off">
+    <button id="send" class="primary">Send</button>
+  </div>
+</div>
+
+<script>
+const API = location.port === "8000" ? location.origin : "http://127.0.0.1:8000";
+const sid = "web-" + Math.random().toString(36).slice(2, 8);
+const $ = id => document.getElementById(id);
+const box = $("messages");
+let spinner = null;
+
+function showError(t) {
+  const e = $("error");
+  e.textContent = t;
+  e.style.display = t ? "block" : "none";
+}
+
+function add(cls, text) {
+  const d = document.createElement("div");
+  d.className = "msg " + cls;
+  d.textContent = text;
+  box.appendChild(d);
+  box.scrollTop = box.scrollHeight;
+  return d;
+}
+
+function setLoading(on) {
+  ["send", "uploadBtn", "draftBtn"].forEach(id => $(id).disabled = on);
+  if (on) {
+    spinner = add("bot", "");
+    spinner.innerHTML = '<span class="dots"><span>●</span><span>●</span><span>●</span></span>';
+  } else if (spinner) {
+    spinner.remove();
+    spinner = null;
+  }
+}
+
+async function api(path, opts) {
+  let res;
+  try {
+    res = await fetch(API + path, opts);
+  } catch {
+    throw new Error("Can't reach the server. Please check that it is running and try again.");
+  }
+  if (!res.ok) {
+    let detail = "";
+    try { detail = (await res.json()).detail; } catch {}
+    console.error(res.status, detail);
+    if (path === "/draft-email" && res.status === 404) throw new Error("Send at least one message first, then draft the email.");
+    if (res.status === 422) throw new Error("That input wasn't valid. Please check it and try again.");
+    if (res.status >= 500) throw new Error("The assistant is having trouble right now. Please try again in a moment.");
+    throw new Error(typeof detail === "string" && detail ? detail : "Something went wrong. Please try again.");
+  }
+  return res.json();
+}
+
+const JSON_HEADERS = { "Content-Type": "application/json" };
+
+async function send() {
+  const text = $("input").value.trim();
+  if (!text) return;
+  $("input").value = "";
+  showError("");
+  add("user", text);
+  setLoading(true);
+  try {
+    const data = await api("/chat", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ session_id: sid, message: text }) });
+    setLoading(false);
+    const m = add("bot", data.answer);
+    if (data.sources.length) {
+      const s = document.createElement("div");
+      s.className = "sources";
+      const h = document.createElement("b");
+      h.textContent = "Sources";
+      s.appendChild(h);
+      data.sources.forEach(x => {
+        const r = document.createElement("div");
+        r.textContent = `📄 ${x.file}: "${x.snippet}"`;
+        s.appendChild(r);
+      });
+      m.appendChild(s);
+    }
+  } catch (e) {
+    setLoading(false);
+    showError(e.message);
+  }
+}
+
+$("send").onclick = send;
+$("input").addEventListener("keydown", e => { if (e.key === "Enter") send(); });
+
+$("uploadBtn").onclick = () => $("file").click();
+$("file").onchange = async () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  showError("");
+  setLoading(true);
+  const fd = new FormData();
+  fd.append("file", f);
+  try {
+    const d = await api("/documents", { method: "POST", body: fd });
+    setLoading(false);
+    add("note", `Uploaded ${d.filename} (${d.chunks} chunks). You can ask questions about it now.`);
+  } catch (e) {
+    setLoading(false);
+    showError(e.message);
+  }
+  $("file").value = "";
+};
+
+$("draftBtn").onclick = async () => {
+  showError("");
+  setLoading(true);
+  try {
+    const d = await api("/draft-email", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ session_id: sid, tone: $("tone").value }) });
+    setLoading(false);
+    $("draft").value = "Subject: " + d.subject + "\n\n" + d.body;
+    $("draftBox").style.display = "block";
+  } catch (e) {
+    setLoading(false);
+    showError(e.message);
+  }
+};
+
+$("copyBtn").onclick = () => navigator.clipboard.writeText($("draft").value);
+</script>
+</body>
+</html>
